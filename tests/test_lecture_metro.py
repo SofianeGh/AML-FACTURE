@@ -63,3 +63,18 @@ def test_chemin_de_dossier():
     assert clean_path("/Factures//Metro/") == "Factures/Metro"
     with pytest.raises(Exception):
         clean_path("../secret")
+
+
+def test_remise_cumulee_sur_une_reference_passee_plusieurs_fois():
+    article = ("    3336971326298 2914117 CHIPS CHEDDAR TYRELLS 40G"
+               "                                            0,869     18 1      15,64     B")
+    remise = ("                           Offre Achetez Plus Payez Moins"
+              "                                                           {}-")
+    lignes = []
+    for montant in ("1,25", "1,25", "1,25", "5,00"):
+        lignes += [article, remise.format(montant)]
+    lignes += ["*** EPICERIE SUCREE Total: 62,56",
+               "   57,56   B =    5,50%                    3,17        60,73"]
+    facture = parse_lines(lignes)
+    assert [l["remise_ht"] for l in facture["lignes"]] == [1.25] * 4
+    assert facture["controle_ok"], facture["controles"]

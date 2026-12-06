@@ -91,13 +91,22 @@ def generer_ndf(note, asso, signature=None, annexes=()):
     total = sum((Decimal(str(d["montant"])) for d in depenses), Decimal(0))
     une_date = len({d["date"] for d in depenses}) == 1
 
-    identite = "<br/>".join([
-        "<b>Objet :</b> Attestation sur l’honneur pour note de frais.",
-        f"Je {soussigne}, {_gras(personne)}, {ne} le {_gras(date_longue(note['naissance_date']))} à",
-        f"<b>{_ordinaux(escape(note['naissance_lieu']))}</b>,",
+    lieu = (note.get("naissance_lieu") or "").strip()
+    lignes_identite = ["<b>Objet :</b> Attestation sur l’honneur pour note de frais."]
+    if lieu:
+        lignes_identite += [
+            f"Je {soussigne}, {_gras(personne)}, {ne} le {_gras(date_longue(note['naissance_date']))} à",
+            f"<b>{_ordinaux(escape(lieu))}</b>,",
+        ]
+    else:
+        lignes_identite.append(
+            f"Je {soussigne}, {_gras(personne)}, {ne} le {_gras(date_longue(note['naissance_date']))},"
+        )
+    lignes_identite.append(
         f"{_gras(note['qualite'])} de l’association {_gras(note['association'])}, "
-        f"résidant {_gras(note['adresse'])},",
-    ])
+        f"résidant {_gras(note['adresse'])},"
+    )
+    identite = "<br/>".join(lignes_identite)
     liaison = note["liaison"]
     liaison = (escape(liaison) + ("" if liaison.endswith(("'", "’")) else " ")) if liaison else ""
     nom_asso = f"{asso['nom']} ({asso['sigle']})"

@@ -259,6 +259,27 @@ def test_justificatif_pdf_et_formats_refuses(membre):
         assert membre.post("/api/ndf", json={**NOTE, **erreur}, headers=ENTETE).status_code == 400, erreur
 
 
+def test_note_de_frais_sans_lieu_naissance(membre):
+    reponse = membre.post("/api/ndf", json={**NOTE, "naissance_lieu": ""}, headers=ENTETE)
+    assert reponse.status_code == 200, reponse.get_json()
+    id_ = reponse.get_json()["id"]
+    assert membre.get(f"/api/ndf/{id_}").get_json()["naissance_lieu"] == ""
+
+    pdf = membre.get(f"/api/ndf/{id_}/pdf").data
+    with pdfplumber.open(io.BytesIO(pdf)) as document:
+        lignes = [l.strip() for l in (document.pages[0].extract_text() or "").splitlines() if l.strip()]
+    idx = lignes.index("Je soussigné, M. Jean DUPONT, né le 21 mai 1999,")
+    assert lignes[idx + 1] == "membre de l’association ASSOEX, résidant 12 rue des Lilas, 69007 Lyon,"
+    assert "né le 21 mai 1999 à" not in texte_pdf(pdf)
+
+    sans_cle = {k: v for k, v in NOTE.items() if k != "naissance_lieu"}
+    reponse = membre.put(f"/api/ndf/{id_}", json={**sans_cle, "civilite": "Mme", "prenom": "Jeanne"}, headers=ENTETE)
+    assert reponse.status_code == 200, reponse.get_json()
+    t = texte_pdf(membre.get(f"/api/ndf/{id_}/pdf").data)
+    assert "Je soussignée, Mme Jeanne DUPONT, née le 21 mai 1999, membre de l’association ASSOEX," in t
+    assert "née le 21 mai 1999 à" not in t
+
+
 def test_signature_photographiee_rendue_transparente():
     papier = Image.new("RGB", (600, 200), (235, 232, 225))  # papier un peu gris
     ImageDraw.Draw(papier).line((50, 150, 550, 50), fill=(30, 40, 90), width=6)

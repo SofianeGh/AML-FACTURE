@@ -39,7 +39,7 @@ def lire_note(data):
         "prenom": texte(data, "prenom", 60, "Prénom", obligatoire=True),
         "nom": texte(data, "nom", 60, "Nom", obligatoire=True),
         "naissance_date": date_iso(data, "naissance_date", "Date de naissance"),
-        "naissance_lieu": texte(data, "naissance_lieu", 120, "Lieu de naissance", obligatoire=True),
+        "naissance_lieu": texte(data, "naissance_lieu", 120, "Lieu de naissance"),
         "qualite": texte(data, "qualite", 60, "Qualité", obligatoire=True),
         "association": texte(data, "association", 80, "Association", obligatoire=True),
         "adresse": texte(data, "adresse", 200, "Adresse", obligatoire=True),

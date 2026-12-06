@@ -85,6 +85,32 @@ def extract_lines(pdf):
     return lignes
 
 
+def _ajouter_remise(articles, montant):
+    """Rattache une remise à l'article précédent.
+
+    Quand une même référence est passée plusieurs fois en caisse, METRO imprime
+    une remise provisoire sous chaque passage, puis sous le dernier une remise
+    qui couvre tous les passages (ex. chips : 1,25- 1,25- 1,25- puis 5,00-).
+    Si la remise dépasse le total déjà rattaché à cette référence, elle le
+    remplace et on la répartit sur tous les passages au prorata des unités.
+    """
+    dernier = articles[-1]
+    memes = [a for a in articles if a["article"] == dernier["article"]]
+    deja = sum((a["remise_ht"] for a in memes), Decimal(0))
+    if len(memes) < 2 or deja == 0 or montant <= deja:
+        dernier["remise_ht"] += montant
+        return
+    unites = [a["colisage"] * a["quantite"] for a in memes]
+    total = sum(unites, Decimal(0))
+    reste = montant
+    for a, u in zip(memes[:-1], unites[:-1]):
+        part = (montant * u / total) if total else (montant / len(memes))
+        part = part.quantize(Decimal("0.0001"))
+        a["remise_ht"] = part
+        reste -= part
+    memes[-1]["remise_ht"] = reste
+
+
 def parse_lines(lignes):
     facture = {
         "date": None,
@@ -137,7 +163,7 @@ def parse_lines(lignes):
             continue
 
         if (m := RE_REMISE.match(ligne)) and articles:
-            articles[-1]["remise_ht"] += _dec(m["montant"])
+            _ajouter_remise(articles, _dec(m["montant"]))
             continue
 
         if m := RE_TVA.search(ligne):
