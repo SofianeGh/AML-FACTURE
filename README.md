@@ -205,7 +205,9 @@ lignes de suite devient le libellé.
 Par mandat : catégorie › classeur avec **charges**, **produits** et **balance**, sous-totaux, bloc
 « hors compte de résultat », lignes non classées et **contrôle** avec le solde du relevé. Une
 transaction répartie compte pour chacune de ses parts, dans le classeur de la part. Un clic sur un
-classeur montre ses transactions (avec « part de … » pour une transaction répartie).
+classeur montre ses transactions (avec « part de … » pour une transaction répartie) ; chacune peut y
+être modifiée (« Modifier ») ou recevoir un justificatif (« Justificatif », ou un fichier glissé sur
+la ligne), sans repasser par la liste des transactions.
 Export **PDF**, **Excel** (avec couleurs) et **CSV** (s'ouvre dans Excel en français).
 
 ### Mandats et classeurs

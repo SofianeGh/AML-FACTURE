@@ -154,13 +154,6 @@ function ligneOperation(o, index) {
   const case_ = el("input", { type: "checkbox", "aria-label": `Cocher la transaction du ${dateFr(o.date)}` });
   case_.checked = selection.has(o.id);
   case_.addEventListener("click", (e) => cocher(o.id, index, case_.checked, e.shiftKey));
-  // « Justificatif » : choisir un ou plusieurs fichiers sans ouvrir la fenêtre Modifier
-  const fichiers = el("input", { type: "file", multiple: "", accept: "image/*,application/pdf,.pdf", hidden: "" });
-  fichiers.addEventListener("change", () => {
-    const liste = [...fichiers.files];
-    fichiers.value = "";
-    joindreFichiers(o, liste);
-  });
   const tr = el("tr", { class: classee(o) ? "" : "a-classer", "data-id": String(o.id),
     title: "Glissez un ticket ou une facture sur la ligne pour l'ajouter comme justificatif" },
     el("td", { class: "case-ligne" }, case_),
@@ -171,10 +164,27 @@ function ligneOperation(o, index) {
         classee(o) ? details : details ? ` ${details}` : "")),
     el("td", { class: classeMontant(o.montant) }, eur.format(o.montant)),
     el("td", { class: "actions" }, lien("Modifier", () => ouvrirOperation(o.id)),
-      el("label", { class: "lien", title: "Ajouter un ticket, une facture… (photo ou PDF)" }, "Justificatif", fichiers),
-      lien("Supprimer", () => supprimerOperation(o))));
-  zoneDeDepot(tr, (liste) => joindreFichiers(o, liste));
+      boutonJustificatif(o, depuisTransactions), lien("Supprimer", () => supprimerOperation(o))));
+  zoneDeDepot(tr, (liste) => joindreFichiers(o, liste, depuisTransactions));
   return tr;
+}
+
+// « Justificatif » : choisir un ou plusieurs fichiers sans ouvrir la fenêtre Modifier ;
+// `rafraichir` remet à jour la liste d'où l'on vient (transactions ou détail d'un classeur)
+function boutonJustificatif(o, rafraichir) {
+  const fichiers = el("input", { type: "file", multiple: "", accept: "image/*,application/pdf,.pdf", hidden: "" });
+  fichiers.addEventListener("change", () => {
+    const liste = [...fichiers.files];
+    fichiers.value = "";
+    joindreFichiers(o, liste, rafraichir);
+  });
+  return el("label", { class: "lien", title: "Ajouter un ticket, une facture… (photo ou PDF)" }, "Justificatif", fichiers);
+}
+
+// Recharge la liste des transactions et la renvoie (la fenêtre Modifier y retrouve la transaction)
+async function depuisTransactions() {
+  await chargerOperations();
+  return operations;
 }
 
 // Fichiers glissés depuis l'ordinateur sur un élément (ligne du tableau, zone de la fenêtre)
@@ -219,11 +229,11 @@ async function televerser(operationId, fichiers, suivi) {
   return ok;
 }
 
-async function joindreFichiers(o, fichiers) {
+async function joindreFichiers(o, fichiers, rafraichir) {
   if (!fichiers.length) return;
   await televerser(o.id, fichiers, (texte, type = "") =>
     message(`${dateFr(o.date)} · ${o.libelle} — ${texte}`, type));
-  chargerOperations();
+  rafraichir();
 }
 
 // ---------------------------------------------------------------- classement groupé
@@ -450,17 +460,21 @@ async function chargerDocuments() {
   }
 }
 
+// Liste d'où la fenêtre a été ouverte : celle des transactions, ou le détail d'un classeur
+let rafraichirListe = depuisTransactions;
+
 async function recharger() {
-  await chargerOperations();
-  courante = operations.find((o) => o.id === courante.id) || courante;
+  const liste = await rafraichirListe();
+  courante = liste.find((o) => o.id === courante.id) || courante;
   afficherJustificatifs();
   chargerDocuments();
 }
 
-function ouvrirOperation(id) {
-  const o = operations.find((x) => x.id === id);
+function ouvrirOperation(id, liste = operations, rafraichir = depuisTransactions) {
+  const o = liste.find((x) => x.id === id);
   if (!o) return;
   courante = o;
+  rafraichirListe = rafraichir;
   q("resume").replaceChildren(`${dateFr(o.date)} — ${o.nature || "?"} — `,
     el("strong", { class: o.montant < 0 ? "negatif" : "positif" }, eur.format(o.montant)), el("br"), o.libelle);
   form.libelle.value = o.libelle;
@@ -506,7 +520,7 @@ form.addEventListener("submit", async (e) => {
     await enregistrerOperation();
     dlg.close();
     message("Transaction enregistrée.", "ok");
-    chargerOperations();
+    rafraichirListe();
   } catch (err) {
     q("erreur").textContent = err.message;
   }
@@ -593,11 +607,13 @@ async function chargerCompteResultat() {
     cr.ecart ? el("strong", { class: "negatif" }, `écart de ${eur.format(cr.ecart)}`) : "tout concorde");
 }
 
-async function afficherDetail(classeur, categorie) {
+// Transactions d'un classeur ; `vider` = false quand on recharge le même détail (pas de clignotement).
+// Renvoie la liste affichée.
+async function afficherDetail(classeur, categorie, vider = true) {
   vue.querySelector("[data-f=cr-vue]").hidden = true;
   vue.querySelector("[data-f=detail-vue]").hidden = false;
   $("#treso-detail-titre").textContent = `${categorie} › ${classeur.nom}`;
-  $("#treso-detail").replaceChildren();
+  if (vider) $("#treso-detail").replaceChildren();
   try {
     const ops = await api(`api/treso/operations?mandat=${mandatId()}&classeur=${classeur.id}`);
     // montants qui reviennent à ce classeur : la transaction entière, ou ses parts dans ce classeur
@@ -606,17 +622,26 @@ async function afficherDetail(classeur, categorie) {
     const charges = montants.filter((m) => m < 0).reduce((s, m) => s + m, 0);
     const produits = montants.filter((m) => m > 0).reduce((s, m) => s + m, 0);
     $("#treso-detail-resume").textContent = `${ops.length} transaction${ops.length > 1 ? "s" : ""} — charges ${eur.format(charges)} — produits ${eur.format(produits)} — balance ${eur.format(charges + produits)}`;
+    // « Modifier » et « Justificatif » marchent ici comme dans la liste des transactions,
+    // puis ce détail est rechargé (une transaction déplacée vers un autre classeur en sort)
+    const rafraichir = () => afficherDetail(classeur, categorie, false);
     $("#treso-detail").replaceChildren(...(ops.length ? ops.map((o) => {
       const notes = o.ventilations.filter((p) => p.classeur_id === classeur.id && p.commentaire).map((p) => p.commentaire);
-      return el("tr", {},
+      const tr = el("tr", { title: "Glissez un ticket ou une facture sur la ligne pour l'ajouter comme justificatif" },
         el("td", { class: "num" }, dateFr(o.date)), el("td", { class: "sub" }, o.nature), el("td", {}, o.libelle),
         el("td", { class: classeMontant(o.montant_classeur) }, eur.format(o.montant_classeur),
           o.classeur_id === classeur.id ? "" : el("div", { class: "sub" }, `part de ${eur.format(o.montant)}`)),
         el("td", { class: "sub" }, [o.commentaire, ...notes].filter(Boolean).join(" · ")),
-        el("td", { class: "justifs-liste" }, ...o.justificatifs.map(lienJustificatif)));
-    }) : [el("tr", {}, el("td", { colspan: "6", class: "sub" }, "Aucune transaction dans ce classeur."))]));
+        el("td", { class: "justifs-liste" }, ...o.justificatifs.map(lienJustificatif)),
+        el("td", { class: "actions" }, lien("Modifier", () => ouvrirOperation(o.id, ops, rafraichir)),
+          boutonJustificatif(o, rafraichir)));
+      zoneDeDepot(tr, (liste) => joindreFichiers(o, liste, rafraichir));
+      return tr;
+    }) : [el("tr", {}, el("td", { colspan: "7", class: "sub" }, "Aucune transaction dans ce classeur."))]));
+    return ops;
   } catch (e) {
     message(e.message, "ko");
+    return [];
   }
 }
 
