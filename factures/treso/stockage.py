@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS treso_classeurs (
     mandat_id INTEGER NOT NULL,
     categorie_id INTEGER NOT NULL,
     nom TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',  -- facultative
     UNIQUE (mandat_id, nom)
 );
 CREATE TABLE IF NOT EXISTS treso_operations (
@@ -122,6 +123,9 @@ class Tresorerie:
         self._db = stockage._db  # même base et mêmes connexions que le reste de l'application
         with self._db() as db:
             db.executescript(SCHEMA)
+            # base créée avant le 06/12/2026 : ajoute la description des classeurs
+            if "description" not in {r["name"] for r in db.execute("PRAGMA table_info(treso_classeurs)")}:
+                db.execute("ALTER TABLE treso_classeurs ADD COLUMN description TEXT NOT NULL DEFAULT ''")
             if db.execute("SELECT 1 FROM treso_categories LIMIT 1").fetchone() is None:
                 self._donnees_initiales(db)
 
@@ -152,8 +156,9 @@ class Tresorerie:
                 id_ = db.execute("INSERT INTO treso_mandats (nom, debut, fin) VALUES (?, ?, ?)",
                                  (nom, debut, fin)).lastrowid
                 if copier_de:
-                    db.execute("INSERT INTO treso_classeurs (mandat_id, categorie_id, nom) "
-                               "SELECT ?, categorie_id, nom FROM treso_classeurs WHERE mandat_id = ?", (id_, copier_de))
+                    db.execute("INSERT INTO treso_classeurs (mandat_id, categorie_id, nom, description) "
+                               "SELECT ?, categorie_id, nom, description FROM treso_classeurs WHERE mandat_id = ?",
+                               (id_, copier_de))
         except sqlite3.IntegrityError as exc:
             raise ErreurDonnees(f"Le mandat « {nom} » existe déjà.") from exc
         return id_
@@ -167,23 +172,33 @@ class Tresorerie:
         """Classeurs du mandat, rangés par catégorie puis par nom, avec leur nombre de transactions."""
         with self._db() as db:
             rows = db.execute(
-                "SELECT cl.id, cl.nom, c.id AS categorie_id, c.nom AS categorie_nom, c.ordre, "
+                "SELECT cl.id, cl.nom, cl.description, c.id AS categorie_id, c.nom AS categorie_nom, c.ordre, "
                 "(SELECT COUNT(*) FROM treso_operations o WHERE o.classeur_id = cl.id) "
                 "+ (SELECT COUNT(*) FROM treso_ventilations v WHERE v.classeur_id = cl.id) AS nb "
                 "FROM treso_classeurs cl JOIN treso_categories c ON c.id = cl.categorie_id "
                 "WHERE cl.mandat_id = ?", (mandat_id,)).fetchall()
         rows = sorted(rows, key=lambda r: (r["ordre"], _cle_tri(r["nom"])))
-        return [{k: r[k] for k in ("id", "nom", "categorie_id", "categorie_nom", "nb")} for r in rows]
+        return [{k: r[k] for k in ("id", "nom", "description", "categorie_id", "categorie_nom", "nb")} for r in rows]
 
-    def creer_classeur(self, mandat_id, categorie_id, nom):
+    def creer_classeur(self, mandat_id, categorie_id, nom, description=""):
         try:
             with self._db() as db:
                 if db.execute("SELECT 1 FROM treso_mandats WHERE id = ?", (mandat_id,)).fetchone() is None:
                     raise ErreurDonnees("Mandat introuvable.")
                 if db.execute("SELECT 1 FROM treso_categories WHERE id = ?", (categorie_id,)).fetchone() is None:
                     raise ErreurDonnees("Catégorie introuvable.")
-                return db.execute("INSERT INTO treso_classeurs (mandat_id, categorie_id, nom) VALUES (?, ?, ?)",
-                                  (mandat_id, categorie_id, nom)).lastrowid
+                return db.execute("INSERT INTO treso_classeurs (mandat_id, categorie_id, nom, description) "
+                                  "VALUES (?, ?, ?, ?)", (mandat_id, categorie_id, nom, description)).lastrowid
+        except sqlite3.IntegrityError as exc:
+            raise ErreurDonnees(f"Le classeur « {nom} » existe déjà dans ce mandat.") from exc
+
+    def modifier_classeur(self, id_, nom, description):
+        """Renomme un classeur et change sa description (facultative) ; ses transactions le suivent."""
+        try:
+            with self._db() as db:
+                if not db.execute("UPDATE treso_classeurs SET nom = ?, description = ? WHERE id = ?",
+                                  (nom, description, id_)).rowcount:
+                    raise ErreurDonnees("Classeur introuvable.")
         except sqlite3.IntegrityError as exc:
             raise ErreurDonnees(f"Le classeur « {nom} » existe déjà dans ce mandat.") from exc
 
@@ -207,10 +222,10 @@ class Tresorerie:
                 {"classeur_id": v["classeur_id"], "montant": euros(v["montant"]), "commentaire": v["commentaire"]})
         return parts
 
-    def operations(self, mandat_id, mois=None, classeur_id=None, a_classer=False):
+    def operations(self, mandat_id, mois=None, classeur_id=None, a_classer=False, sans_justificatif=False):
         """Transactions du mandat (les plus récentes d'abord), avec leurs justificatifs et leurs parts
         si elles sont réparties. Avec `classeur_id` : celles classées dedans ou dont une part y est, et
-        « montant_classeur », la somme qui revient à ce classeur."""
+        « montant_classeur », la somme qui revient à ce classeur. `sans_justificatif` : celles qui n'en ont pas."""
         sql = ("SELECT id, date, libelle, nature, montant, classeur_id, commentaire FROM treso_operations "
                "WHERE mandat_id = ?")
         params = [mandat_id]
@@ -222,14 +237,17 @@ class Tresorerie:
             params.append(mois)
         if a_classer:
             sql += f" AND {SANS_CLASSEMENT}"
+        if sans_justificatif:
+            sql += " AND id NOT IN (SELECT operation_id FROM treso_justificatifs)"
         with self._db() as db:
             rows = db.execute(sql + " ORDER BY date DESC, id DESC", params).fetchall()
             justificatifs = {}
-            for j in db.execute("SELECT j.id, j.operation_id, j.nom, j.lien_type, j.lien_id FROM treso_justificatifs j "
-                                "JOIN treso_operations o ON o.id = j.operation_id WHERE o.mandat_id = ? ORDER BY j.id",
-                                (mandat_id,)):
+            for j in db.execute("SELECT j.id, j.operation_id, j.nom, j.type, j.lien_type, j.lien_id "
+                                "FROM treso_justificatifs j JOIN treso_operations o ON o.id = j.operation_id "
+                                "WHERE o.mandat_id = ? ORDER BY j.id", (mandat_id,)):
                 justificatifs.setdefault(j["operation_id"], []).append(
-                    {"id": j["id"], "nom": j["nom"], "lien_type": j["lien_type"], "lien_id": j["lien_id"]})
+                    {"id": j["id"], "nom": j["nom"], "type": j["type"], "lien_type": j["lien_type"],
+                     "lien_id": j["lien_id"]})
             parts = self._parts(db, "o.mandat_id = ?", (mandat_id,))
         resultat = []
         for r in rows:
@@ -388,7 +406,7 @@ class Tresorerie:
                 "  SELECT classeur_id, montant FROM treso_operations WHERE mandat_id = ? AND classeur_id IS NOT NULL"
                 "  UNION ALL SELECT v.classeur_id, v.montant FROM treso_ventilations v"
                 "  JOIN treso_operations o ON o.id = v.operation_id WHERE o.mandat_id = ?) "
-                "SELECT c.id AS categorie_id, c.nom AS categorie, c.hors_cr, c.ordre, cl.id, cl.nom, "
+                "SELECT c.id AS categorie_id, c.nom AS categorie, c.hors_cr, c.ordre, cl.id, cl.nom, cl.description, "
                 "COALESCE(SUM(CASE WHEN l.montant < 0 THEN l.montant END), 0) AS charges, "
                 "COALESCE(SUM(CASE WHEN l.montant > 0 THEN l.montant END), 0) AS produits, COUNT(l.montant) AS nb "
                 "FROM treso_classeurs cl JOIN treso_categories c ON c.id = cl.categorie_id "
@@ -407,8 +425,8 @@ class Tresorerie:
                                                             "charges": 0, "produits": 0, "classeurs": []})
             cat["charges"] += r["charges"]
             cat["produits"] += r["produits"]
-            cat["classeurs"].append({"id": r["id"], "nom": r["nom"], "charges": r["charges"],
-                                     "produits": r["produits"], "nb": r["nb"]})
+            cat["classeurs"].append({"id": r["id"], "nom": r["nom"], "description": r["description"],
+                                     "charges": r["charges"], "produits": r["produits"], "nb": r["nb"]})
         totaux = {True: {"charges": 0, "produits": 0}, False: {"charges": 0, "produits": 0}}
         for cat in categories.values():
             totaux[cat["hors_cr"]]["charges"] += cat["charges"]
@@ -422,7 +440,8 @@ class Tresorerie:
             - non_classe["charges"] - non_classe["produits"]
         return {
             "categories": [{"nom": c["nom"], "hors_cr": c["hors_cr"], **montants(c),
-                            "classeurs": [{"id": k["id"], "nom": k["nom"], "nb": k["nb"], **montants(k)}
+                            "classeurs": [{"id": k["id"], "nom": k["nom"], "description": k["description"],
+                                           "nb": k["nb"], **montants(k)}
                                           for k in c["classeurs"]]} for c in categories.values()],
             "total_cr": montants(totaux[False]),
             "total_hors_cr": montants(totaux[True]),

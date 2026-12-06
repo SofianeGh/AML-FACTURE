@@ -32,7 +32,7 @@ function optionsCategories(select, valeur = "", premier = "Choisir…") {
 function optionsClasseurs(select, categorieId, valeur = "", sansDossier = "Choisir d'abord le dossier") {
   const liste = classeurs.filter((c) => c.categorie_id === Number(categorieId));
   select.replaceChildren(el("option", { value: "" }, categorieId ? "Choisir…" : sansDossier),
-    ...liste.map((c) => el("option", { value: String(c.id) }, c.nom)));
+    ...liste.map((c) => el("option", { value: String(c.id), ...(c.description ? { title: c.description } : {}) }, c.nom)));
   select.disabled = !categorieId;
   select.value = String(valeur || "");
 }
@@ -124,7 +124,8 @@ function lienJustificatif(j) {
 
 async function chargerOperations() {
   const params = new URLSearchParams({ mandat: mandatId(), mois: $("#treso-mois").value,
-    a_classer: $("#treso-a-classer").checked ? "1" : "" });
+    a_classer: $("#treso-a-classer").checked ? "1" : "",
+    sans_justificatif: $("#treso-sans-justif").checked ? "1" : "" });
   try {
     operations = await api(`api/treso/operations?${params}`);
   } catch (e) {
@@ -153,7 +154,15 @@ function ligneOperation(o, index) {
   const case_ = el("input", { type: "checkbox", "aria-label": `Cocher la transaction du ${dateFr(o.date)}` });
   case_.checked = selection.has(o.id);
   case_.addEventListener("click", (e) => cocher(o.id, index, case_.checked, e.shiftKey));
-  return el("tr", { class: classee(o) ? "" : "a-classer", "data-id": String(o.id) },
+  // « Justificatif » : choisir un ou plusieurs fichiers sans ouvrir la fenêtre Modifier
+  const fichiers = el("input", { type: "file", multiple: "", accept: "image/*,application/pdf,.pdf", hidden: "" });
+  fichiers.addEventListener("change", () => {
+    const liste = [...fichiers.files];
+    fichiers.value = "";
+    joindreFichiers(o, liste);
+  });
+  const tr = el("tr", { class: classee(o) ? "" : "a-classer", "data-id": String(o.id),
+    title: "Glissez un ticket ou une facture sur la ligne pour l'ajouter comme justificatif" },
     el("td", { class: "case-ligne" }, case_),
     el("td", { class: "num" }, dateFr(o.date)),
     el("td", { class: "sub" }, o.nature),
@@ -162,7 +171,59 @@ function ligneOperation(o, index) {
         classee(o) ? details : details ? ` ${details}` : "")),
     el("td", { class: classeMontant(o.montant) }, eur.format(o.montant)),
     el("td", { class: "actions" }, lien("Modifier", () => ouvrirOperation(o.id)),
+      el("label", { class: "lien", title: "Ajouter un ticket, une facture… (photo ou PDF)" }, "Justificatif", fichiers),
       lien("Supprimer", () => supprimerOperation(o))));
+  zoneDeDepot(tr, (liste) => joindreFichiers(o, liste));
+  return tr;
+}
+
+// Fichiers glissés depuis l'ordinateur sur un élément (ligne du tableau, zone de la fenêtre)
+function zoneDeDepot(element, recevoir) {
+  const avecFichiers = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
+  ["dragenter", "dragover"].forEach((t) => element.addEventListener(t, (e) => {
+    if (!avecFichiers(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    element.classList.add("survol");
+  }));
+  element.addEventListener("dragleave", (e) => {
+    if (!element.contains(e.relatedTarget)) element.classList.remove("survol");
+  });
+  element.addEventListener("drop", (e) => {
+    if (!avecFichiers(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    element.classList.remove("survol");
+    recevoir([...e.dataTransfer.files]);
+  });
+}
+
+// Envoie les fichiers un par un comme justificatifs de la transaction ; `suivi(texte, type)` affiche l'avancement
+async function televerser(operationId, fichiers, suivi) {
+  let ok = 0;
+  const erreurs = [];
+  for (const [i, fichier] of fichiers.entries()) {
+    suivi(`Envoi de ${fichier.name}${fichiers.length > 1 ? ` (${i + 1}/${fichiers.length})` : ""}…`);
+    const fd = new FormData();
+    fd.append("fichier", fichier, fichier.name);
+    try {
+      const r = await api(`api/treso/operations/${operationId}/justificatifs`, { method: "POST", body: fd });
+      ok += 1;
+      if (r.avertissement) erreurs.push(r.avertissement);
+    } catch (err) {
+      erreurs.push(`${fichier.name} : ${err.message}`);
+    }
+  }
+  const bilan = `${ok} justificatif${ok > 1 ? "s" : ""} ajouté${ok > 1 ? "s" : ""}.`;
+  suivi(erreurs.length ? `${bilan} ${erreurs.join(" ")}` : bilan, erreurs.length ? "ko" : "ok");
+  return ok;
+}
+
+async function joindreFichiers(o, fichiers) {
+  if (!fichiers.length) return;
+  await televerser(o.id, fichiers, (texte, type = "") =>
+    message(`${dateFr(o.date)} · ${o.libelle} — ${texte}`, type));
+  chargerOperations();
 }
 
 // ---------------------------------------------------------------- classement groupé
@@ -236,6 +297,7 @@ $("#treso-groupe-classer").addEventListener("click", async () => {
 
 $("#treso-mois").addEventListener("change", chargerOperations);
 $("#treso-a-classer").addEventListener("change", chargerOperations);
+$("#treso-sans-justif").addEventListener("change", chargerOperations);
 
 $("#treso-import").addEventListener("change", async (e) => {
   const fichier = e.target.files[0];
@@ -358,7 +420,12 @@ function afficherJustificatifs() {
         q("erreur").textContent = e.message;
       }
     });
-    return el("li", {}, lienJustificatif(j), retirer);
+    // une photo : sa petite image, qui ouvre le justificatif en grand
+    const apercu = !j.lien_type && (j.type || "").startsWith("image/")
+      ? el("a", { href: `api/treso/justificatifs/${j.id}`, target: "_blank", rel: "noopener", class: "vignette-justif" },
+        el("img", { src: `api/treso/justificatifs/${j.id}?vignette=1`, alt: "", loading: "lazy" }))
+      : null;
+    return el("li", {}, apercu, lienJustificatif(j), retirer);
   }) : [el("li", { class: "sub" }, "Aucun justificatif.")]));
 }
 
@@ -445,22 +512,29 @@ form.addEventListener("submit", async (e) => {
   }
 });
 
-q("fichier").addEventListener("change", async (e) => {
-  const fichier = e.target.files[0];
-  e.target.value = "";
-  if (!fichier) return;
+// Fichiers choisis ou glissés dans la zone « Ajouter des justificatifs » de la fenêtre
+async function ajouterDansFenetre(fichiers) {
+  if (!fichiers.length) return;
   q("erreur").textContent = "";
   try {
-    await enregistrerOperation();
-    const fd = new FormData();
-    fd.append("fichier", fichier, fichier.name);
-    const r = await api(`api/treso/operations/${courante.id}/justificatifs`, { method: "POST", body: fd });
-    if (r.avertissement) q("erreur").textContent = r.avertissement;
-    await recharger();
+    await enregistrerOperation();  // garde d'abord le classement et le commentaire saisis
   } catch (err) {
     q("erreur").textContent = err.message;
+    return;
   }
+  await televerser(courante.id, fichiers, (texte, type = "") => {
+    q("aide").textContent = type === "ko" ? "" : texte;
+    if (type === "ko") q("erreur").textContent = texte;
+  });
+  await recharger();
+}
+
+q("fichier").addEventListener("change", (e) => {
+  const fichiers = [...e.target.files];
+  e.target.value = "";
+  ajouterDansFenetre(fichiers);
 });
+zoneDeDepot(q("depot"), ajouterDansFenetre);
 
 q("joindre").addEventListener("click", async () => {
   const [type, id] = q("document").value.split(":");
@@ -496,7 +570,7 @@ async function chargerCompteResultat() {
   }
   const ligne = (nom, m, classe = "", action = null) => {
     const tr = el("tr", { class: classe },
-      el("td", {}, nom),
+      el("td", {}, nom, m.description ? el("div", { class: "sub" }, m.description) : ""),
       ...["charges", "produits", "balance"].map((k) => el("td", { class: classeMontant(m[k]) }, eur.format(m[k]))));
     if (action) {
       tr.classList.add("cliquable");
@@ -560,11 +634,42 @@ function afficherClasseurs() {
   });
   $("#treso-classeurs").replaceChildren(...(classeurs.length ? [...parCategorie].map(([categorie, liste]) =>
     el("div", { class: "classeurs-groupe" }, el("h4", {}, categorie),
-      el("ul", {}, ...liste.map((c) => el("li", {}, el("span", {}, c.nom),
+      el("ul", {}, ...liste.map((c) => el("li", {},
+        el("span", { class: "classeur-nom" }, c.nom, c.description ? el("span", { class: "sub description" }, c.description) : ""),
         el("span", { class: "sub" }, c.nb ? `${c.nb} transaction${c.nb > 1 ? "s" : ""}` : "vide"),
+        lien("modifier", () => ouvrirClasseur(c)),
         c.nb ? "" : lien("supprimer", () => supprimerClasseur(c)))))))
     : [el("p", { class: "sub" }, "Aucun classeur dans ce mandat.")]));
 }
+
+// Fenêtre « Modifier le classeur » : nom et description facultative
+const dlgClasseur = $("#dlg-classeur");
+const formClasseur = $("#form-classeur");
+let classeurEdite = null;
+
+function ouvrirClasseur(c) {
+  classeurEdite = c;
+  formClasseur.nom.value = c.nom;
+  formClasseur.description.value = c.description || "";
+  formClasseur.querySelector("[data-f=info]").textContent = `${c.categorie_nom} · ${c.nb ? `${c.nb} transaction${c.nb > 1 ? "s" : ""} (elles suivent le nouveau nom)` : "aucune transaction"}`;
+  formClasseur.querySelector("[data-f=erreur]").textContent = "";
+  dlgClasseur.showModal();
+}
+
+formClasseur.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!formClasseur.reportValidity()) return;
+  try {
+    await putJSON(`api/treso/classeurs/${classeurEdite.id}`, {
+      nom: formClasseur.nom.value, description: formClasseur.description.value,
+    });
+    dlgClasseur.close();
+    message("Classeur modifié.", "ok");
+    await changerMandat();
+  } catch (err) {
+    formClasseur.querySelector("[data-f=erreur]").textContent = err.message;
+  }
+});
 
 async function supprimerClasseur(c) {
   if (!confirm(`Supprimer le classeur « ${c.nom} » ?`)) return;
@@ -602,8 +707,10 @@ $("#treso-form-classeur").addEventListener("submit", async (e) => {
   try {
     await postJSON("api/treso/classeurs", {
       mandat_id: mandatId(), categorie_id: Number(f.categorie_id.value), nom: f.nom.value,
+      description: f.description.value,
     });
     f.nom.value = "";
+    f.description.value = "";
     message("Classeur ajouté.", "ok");
     await changerMandat();
   } catch (err) {

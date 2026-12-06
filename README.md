@@ -187,8 +187,14 @@ lignes de suite devient le libellé.
 
 ### Justificatifs
 
-- **Fichier** (photo, PDF…) gardé dans la base ; si Nextcloud est configuré, il est aussi copié
-  dans `<mandat>/[3] Trésorerie/<catégorie>/<classeur>/` (comme dans AML Trésorerie).
+- **Fichier externe** (ticket de caisse, facture d'un fournisseur…, en photo ou en PDF), de trois façons :
+  le lien **« Justificatif »** de la ligne, **glisser le fichier sur la ligne** de la transaction, ou la
+  zone « Ajouter des justificatifs » de la fenêtre Modifier ; plusieurs fichiers à la fois.
+  Une photo est redressée et réduite (2000 px, JPEG) et a un aperçu ; un PDF est gardé tel quel
+  (15 Mo maximum par fichier). Les photos HEIC d'iPhone sont refusées avec une explication.
+  Le fichier est gardé dans la base ; si Nextcloud est configuré, il est aussi copié dans
+  `<mandat>/[3] Trésorerie/<catégorie>/<classeur>/` (comme dans AML Trésorerie).
+- Filtre **« Sans justificatif seulement »** : les transactions qui n'ont encore aucun justificatif.
 - **Note de frais ou facture de l'application** (« Joindre ») : celles du **même montant** sont
   proposées en premier. La note jointe à un débit passe à « Remboursée », la facture jointe à un
   crédit passe à « Payée » ; les listes de ces onglets affichent alors « En trésorerie : date ».
@@ -204,8 +210,10 @@ Export **PDF**, **Excel** (avec couleurs) et **CSV** (s'ouvre dans Excel en fran
 
 ### Mandats et classeurs
 
-Nouveau mandat (avec reprise des classeurs du mandat choisi), ajout d'un classeur, suppression d'un
-classeur vide. Les catégories sont communes à tous les mandats.
+Nouveau mandat (avec reprise des classeurs du mandat choisi, descriptions comprises), ajout d'un
+classeur, suppression d'un classeur vide. **« modifier »** renomme un classeur (ses transactions le
+suivent) et lui donne une **description facultative**, affichée sous son nom dans la liste et dans le
+compte de résultat. Les catégories sont communes à tous les mandats.
 
 Reprise des mandats, catégories et classeurs d'AML Trésorerie (export JSON de sa base) :
 `python manage.py reprendre-tresorerie fichier.json` (refusée s'il y a déjà des transactions).

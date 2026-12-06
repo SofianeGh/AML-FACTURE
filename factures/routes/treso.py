@@ -18,6 +18,7 @@ from ..aml.association import association
 from ..aml.champs import date_iso, nombre, texte
 from ..aml.devis import nom_fichier as nom_fichier_piece
 from ..aml.ndf import nom_fichier as nom_fichier_note
+from ..aml.ndf import photo_en_jpeg, vignette
 from ..commun import RequeteInvalide, client, erreur, load_config, log, stockage, tresorerie
 from ..nextcloud import NextcloudError
 from ..treso.exports import export_csv, export_excel, export_pdf
@@ -124,8 +125,19 @@ def creer_classeur():
     data = request.get_json(silent=True) or {}
     id_ = tresorerie().creer_classeur(_entier(data.get("mandat_id"), "Mandat"),
                                       _entier(data.get("categorie_id"), "Catégorie"),
-                                      texte(data, "nom", 150, "Nom du classeur", obligatoire=True))
+                                      texte(data, "nom", 150, "Nom du classeur", obligatoire=True),
+                                      texte(data, "description", 500, "Description", lignes=5))
     return jsonify({"id": id_})
+
+
+@bp.put("/api/treso/classeurs/<int:id_>")
+def modifier_classeur(id_):
+    """{nom, description} : renomme le classeur (ses transactions le suivent) ; description facultative."""
+    data = request.get_json(silent=True) or {}
+    tresorerie().modifier_classeur(id_, texte(data, "nom", 150, "Nom du classeur", obligatoire=True),
+                                   texte(data, "description", 500, "Description", lignes=5))
+    log.info("%s a modifié le classeur %s", g.utilisateur["nom"], id_)
+    return jsonify({"ok": True})
 
 
 @bp.delete("/api/treso/classeurs/<int:id_>")
@@ -144,7 +156,8 @@ def operations():
     return jsonify(tresorerie().operations(
         _mandat(request.args.get("mandat"))["id"], mois=mois,
         classeur_id=_entier(request.args.get("classeur"), "Classeur", obligatoire=False),
-        a_classer=request.args.get("a_classer") in ("1", "true")))
+        a_classer=request.args.get("a_classer") in ("1", "true"),
+        sans_justificatif=request.args.get("sans_justificatif") in ("1", "true")))
 
 
 @bp.post("/api/treso/operations/import")
@@ -233,6 +246,9 @@ def ajouter_justificatif(id_):
     nom = posixpath.basename((fichier.filename or "justificatif").replace("\\", "/")) or "justificatif"
     type_ = fichier.mimetype if fichier.mimetype not in (None, "", "application/octet-stream") \
         else mimetypes.guess_type(nom)[0] or "application/octet-stream"
+    photo = photo_en_jpeg(data, nom)  # ticket photographié : redressé et allégé ; PDF et autres : tels quels
+    if photo:
+        (data, nom), type_ = photo, "image/jpeg"
     chemin, avertissement = copie_nextcloud(op, nom, data)
     jid = tresorerie().ajouter_justificatif(id_, nom, type_, contenu=data, auteur=g.utilisateur["nom"],
                                             chemin_nextcloud=chemin)
@@ -296,10 +312,16 @@ def lier_document(id_):
 
 @bp.get("/api/treso/justificatifs/<int:id_>")
 def voir_justificatif(id_):
+    """Le justificatif ; ?vignette=1 pour une photo : sa petite image (aperçu dans la page)."""
     j = tresorerie().justificatif(id_)
     if j is None:
         return "Justificatif introuvable.", 404, TEXTE
     nom, type_ = j["nom"], j["type"]
+    if request.args.get("vignette") and j["contenu"] and type_.startswith("image/"):
+        try:
+            return send_file(io.BytesIO(vignette(j["contenu"])), mimetype="image/jpeg", download_name=nom)
+        except (OSError, ValueError):
+            return "Aperçu impossible.", 404, TEXTE
     if j["lien_type"] == "ndf":
         note = stockage().note_frais(j["lien_id"])
         if note is None:

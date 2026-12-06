@@ -347,6 +347,7 @@
           <label class="btn primary">Importer un relevé CSV<input type="file" id="treso-import" accept=".csv,text/csv" hidden></label>
           <label class="inline sub">Mois <input type="month" id="treso-mois"></label>
           <label class="case"><input type="checkbox" id="treso-a-classer"> À classer seulement</label>
+          <label class="case"><input type="checkbox" id="treso-sans-justif"> Sans justificatif seulement</label>
           <span class="sub resume-liste" id="treso-resume"></span>
         </div>
         <div class="action-groupee" id="treso-groupe" hidden>
@@ -419,6 +420,7 @@
           <div class="grille">
             <label class="field"><span>Catégorie *</span><select name="categorie_id" required></select></label>
             <label class="field large"><span>Nom du classeur *</span><input name="nom" required maxlength="150" placeholder="Soirée jeux de société"></label>
+            <label class="field large"><span>Description (facultative)</span><input name="description" maxlength="500" placeholder="ex. billetterie et achats de la soirée"></label>
           </div>
           <div><button class="btn" type="submit">Ajouter le classeur</button></div>
         </form>
@@ -678,8 +680,12 @@
       </div>
       <h3>Justificatifs</h3>
       <ul class="justifs" data-f="justificatifs"></ul>
+      <label class="depot-justif" data-f="depot">
+        <input type="file" data-f="fichier" multiple accept="image/*,application/pdf,.pdf" hidden>
+        <strong>Ajouter des justificatifs</strong>
+        <span>Déposez ici les tickets de caisse, factures… ou cliquez pour les choisir (photos ou PDF, plusieurs à la fois)</span>
+      </label>
       <div class="justif-actions">
-        <label class="btn ghost">Ajouter un fichier<input type="file" data-f="fichier" hidden></label>
         <span class="inline joindre">
           <select data-f="document" aria-label="Note de frais ou facture à joindre"></select>
           <button class="btn" type="button" data-f="joindre">Joindre</button>
@@ -689,6 +695,20 @@
       <p class="erreur" data-f="erreur" role="alert"></p>
       <div class="dialog-actions">
         <button class="btn ghost" type="button" data-close>Fermer</button>
+        <button class="btn primary" type="submit">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-classeur">
+    <form id="form-classeur" method="dialog" novalidate>
+      <h2>Modifier le classeur</h2>
+      <p class="sub" data-f="info"></p>
+      <label class="field"><span>Nom *</span><input name="nom" required maxlength="150"></label>
+      <label class="field"><span>Description (facultative)</span><textarea name="description" rows="3" maxlength="500" placeholder="ex. ce qu'on range dans ce classeur"></textarea></label>
+      <p class="erreur" data-f="erreur" role="alert"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" type="button" data-close>Annuler</button>
         <button class="btn primary" type="submit">Enregistrer</button>
       </div>
     </form>

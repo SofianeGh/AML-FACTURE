@@ -141,10 +141,44 @@ def preparer_justificatif(data):
             image.draft("RGB", (COTE_MAX, COTE_MAX))  # lecture réduite : plus rapide pour les grosses photos
         image.load()
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
-        raise RequeteInvalide("Format non reconnu : envoyez une photo (JPEG, PNG) ou un PDF. Les photos HEIC "
-                              "d'iPhone ne sont pas lues : choisissez « Le plus compatible » dans Réglages → "
-                              "Appareil photo → Formats, ou faites une capture d'écran.") from exc
+        raise RequeteInvalide("Format non reconnu : envoyez une photo (JPEG, PNG) ou un PDF. " + MESSAGE_HEIC) from exc
     return [_en_jpeg(image)]
+
+
+MESSAGE_HEIC = ("Les photos HEIC d'iPhone ne sont pas lues : choisissez « Le plus compatible » dans Réglages → "
+                "Appareil photo → Formats, ou faites une capture d'écran.")
+FORMATS_PHOTO = {"JPEG", "MPO", "PNG", "WEBP", "GIF", "BMP", "TIFF"}
+
+
+def photo_en_jpeg(data, nom):
+    """Justificatif de la trésorerie : une photo (ticket de caisse…) devient un JPEG redressé et réduit à
+    COTE_MAX -> (JPEG, nouveau nom « … .jpg ») ; un autre fichier (PDF…) -> None, il est gardé tel quel."""
+    if data[:5] == b"%PDF-":
+        return None
+    try:
+        image = Image.open(io.BytesIO(data))
+        if image.format not in FORMATS_PHOTO:
+            return None
+        if image.format == "JPEG":
+            image.draft("RGB", (COTE_MAX, COTE_MAX))
+        image.load()
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        if nom.lower().endswith((".heic", ".heif")):
+            raise RequeteInvalide(MESSAGE_HEIC) from exc
+        return None  # pas une image : gardé tel quel
+    racine = nom.rsplit(".", 1)[0] if "." in nom else nom
+    return _en_jpeg(image)[0], f"{racine or 'photo'}.jpg"
+
+
+def vignette(jpeg, cote=240):
+    """Petite image (JPEG) pour l'aperçu d'un justificatif dans la page."""
+    image = Image.open(io.BytesIO(jpeg))
+    image.draft("RGB", (cote, cote))
+    image = image.convert("RGB")
+    image.thumbnail((cote, cote))
+    tampon = io.BytesIO()
+    image.save(tampon, "JPEG", quality=75)
+    return tampon.getvalue()
 
 
 # ---------------------------------------------------------------- signature

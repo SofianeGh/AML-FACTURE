@@ -239,7 +239,7 @@ def test_reprise_du_referentiel_d_aml_tresorerie(app):
     })
     assert nombres == {"mandats": 2, "categories": 2, "classeurs": 2}
     assert [m["nom"] for m in treso.mandats()] == ["2026 - 2027", "2025 - 2026"]
-    assert treso.classeurs(2) == [{"id": 24, "nom": "Mouvement interne", "categorie_id": 7,
+    assert treso.classeurs(2) == [{"id": 24, "nom": "Mouvement interne", "description": "", "categorie_id": 7,
                                    "categorie_nom": "Hors Compte de Résultats", "nb": 0}]
 
 
@@ -318,3 +318,85 @@ def test_repartition_d_un_versement(membre, mandat):
     assert op["classeur_id"] == galette and op["ventilations"] == []
     cr = membre.get(f"/api/treso/compte-resultat?mandat={mandat}").get_json()
     assert cr["total_cr"] == {"charges": 0.0, "produits": 900.0, "balance": 900.0}
+
+
+# ---------------------------------------------------------------- tickets et factures externes, classeurs
+
+def joindre(client, operation, contenu, nom):
+    return client.post(f"/api/treso/operations/{operation}/justificatifs", headers=ENTETE,
+                       content_type="multipart/form-data", data={"fichier": (io.BytesIO(contenu), nom)})
+
+
+def test_tickets_de_caisse_et_filtre_sans_justificatif(membre, mandat):
+    from PIL import Image
+    importer(membre, mandat)
+    ops = membre.get(f"/api/treso/operations?mandat={mandat}").get_json()
+    op = ops[0]["id"]
+
+    # grande photo de ticket : gardée en JPEG réduit à 2000 px, avec un aperçu
+    tampon = io.BytesIO()
+    Image.new("RGB", (3000, 1500), "white").save(tampon, "PNG")
+    reponse = joindre(membre, op, tampon.getvalue(), "ticket de caisse.png")
+    assert reponse.status_code == 200, reponse.get_json()
+    j = reponse.get_json()["id"]
+    vu = membre.get(f"/api/treso/justificatifs/{j}")
+    assert vu.mimetype == "image/jpeg" and "ticket de caisse.jpg" in vu.headers["Content-Disposition"]
+    assert Image.open(io.BytesIO(vu.data)).size == (2000, 1000)
+    apercu = membre.get(f"/api/treso/justificatifs/{j}?vignette=1")
+    assert apercu.mimetype == "image/jpeg" and max(Image.open(io.BytesIO(apercu.data)).size) <= 240
+    assert membre.get(f"/api/treso/operations?mandat={mandat}").get_json()[0]["justificatifs"][0]["type"] == "image/jpeg"
+
+    # une facture en PDF reste telle quelle ; plusieurs fichiers sur la même transaction
+    assert joindre(membre, op, b"%PDF-1.4 facture", "facture.pdf").status_code == 200
+    assert len(membre.get(f"/api/treso/operations?mandat={mandat}").get_json()[0]["justificatifs"]) == 2
+
+    # photo HEIC d'iPhone : refusée avec une explication
+    heic = joindre(membre, op, b"\x00\x00\x00\x18ftypheic pas lisible", "IMG_0001.HEIC")
+    assert heic.status_code == 400 and "HEIC" in heic.get_json()["erreur"]
+
+    sans = membre.get(f"/api/treso/operations?mandat={mandat}&sans_justificatif=1").get_json()
+    assert len(sans) == len(ops) - 1 and all(o["id"] != op for o in sans)
+
+
+def test_renommer_et_decrire_un_classeur(membre, mandat):
+    importer(membre, mandat)
+    galette = classeur(membre, mandat, "Galette des Rois")["id"]
+    op = membre.get(f"/api/treso/operations?mandat={mandat}").get_json()[0]["id"]
+    membre.put(f"/api/treso/operations/{op}", headers=ENTETE, json={"classeur_id": galette})
+
+    reponse = membre.put(f"/api/treso/classeurs/{galette}", headers=ENTETE,
+                         json={"nom": "Galette 2027", "description": "Achats et ventes de la galette"})
+    assert reponse.status_code == 200
+    renomme = next(c for c in membre.get(f"/api/treso/classeurs?mandat={mandat}").get_json() if c["id"] == galette)
+    assert (renomme["nom"], renomme["description"], renomme["nb"]) == ("Galette 2027", "Achats et ventes de la galette", 1)
+    cr = membre.get(f"/api/treso/compte-resultat?mandat={mandat}").get_json()
+    dans_cr = next(k for c in cr["categories"] for k in c["classeurs"] if k["id"] == galette)
+    assert dans_cr["nom"] == "Galette 2027" and dans_cr["description"] == "Achats et ventes de la galette"
+
+    escape = classeur(membre, mandat, "Escape Game")["id"]
+    assert membre.put(f"/api/treso/classeurs/{escape}", headers=ENTETE, json={"nom": "Galette 2027"}).status_code == 400
+    assert membre.put(f"/api/treso/classeurs/{escape}", headers=ENTETE, json={"nom": " "}).status_code == 400
+    assert membre.put("/api/treso/classeurs/99999", headers=ENTETE, json={"nom": "X"}).status_code == 400
+
+    # description facultative à la création, gardée quand un nouveau mandat reprend les classeurs
+    assert membre.post("/api/treso/classeurs", headers=ENTETE, json={
+        "mandat_id": mandat, "categorie_id": 1, "nom": "Soirée jeux", "description": ""}).status_code == 200
+    autre = membre.post("/api/treso/mandats", headers=ENTETE, json={
+        "nom": "2026 - 2027", "debut": "2026-09-01", "fin": "2027-08-31", "copier_de": mandat}).get_json()["id"]
+    repris = next(c for c in membre.get(f"/api/treso/classeurs?mandat={autre}").get_json() if c["nom"] == "Galette 2027")
+    assert repris["description"] == "Achats et ventes de la galette"
+
+
+def test_ancienne_base_sans_description(tmp_path):
+    """Une base créée avant l'ajout de la description reçoit la colonne au démarrage."""
+    import sqlite3
+    from factures.stockage import Stockage
+    from factures.treso import Tresorerie
+    chemin = tmp_path / "ancienne.db"
+    db = sqlite3.connect(chemin)
+    db.execute("CREATE TABLE treso_classeurs (id INTEGER PRIMARY KEY, mandat_id INTEGER NOT NULL, "
+               "categorie_id INTEGER NOT NULL, nom TEXT NOT NULL, UNIQUE (mandat_id, nom))")
+    db.commit()
+    db.close()
+    treso = Tresorerie(Stockage(chemin))
+    assert all("description" in c for c in treso.classeurs(1))
